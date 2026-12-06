@@ -16,7 +16,10 @@ end
 local function ShowGhosts(group, frame, pending)
     local geom = rawget(frame, "geom")
     frame.ghosts = rawget(frame, "ghosts") or {}
-    for _, ghost in ipairs(frame.ghosts) do ns.ParkSlot(ghost) end -- pending items show nowhere else
+    -- the last ones go back to the pool, unless another sack took one in this same rebuild (it is its slot there now)
+    for _, ghost in ipairs(frame.ghosts) do
+        if ghost.claimGen ~= state.generation then ns.ParkSlot(ghost) end
+    end
     frame.ghosts = {}
     if not geom or geom.reading then return end -- docked at a vendor or bank: the title marker says it
     local size = geom.size
@@ -32,20 +35,23 @@ local function ShowGhosts(group, frame, pending)
     end
     local why = InCombatLockdown() and "Arrived during combat: it takes its place in the sack (and left click uses it, in a sack set to) once combat ends."
         or "New: it takes its place in its sack once the mouse leaves the sacks."
-    -- The new item's own slot button (see SlotButton in Slots.lua). In combat it stays where it is (the frozen sack
-    -- can't take it in) and is only pinned over the sack's next cell; otherwise it moves into the sack.
+    -- One of the new item's own slot buttons (see ChooseSlotButton in Slots.lua): never one standing in a sack, frozen
+    -- or not, this one included (in combat a frozen sack's buttons can't move, and while the sacks hold still nothing
+    -- on screen moves), so it is one waiting in the pool. In combat it stays in the pool and is only pinned over the
+    -- sack's next cell (the frozen sack can't take it in); otherwise it moves into the sack. A slot with no free button
+    -- (both in use) gets a picture of the item, covered, until the sacks catch up.
     local shown, pictures = 0, 0
+    local generation = state.generation
+    local inside = not InCombatLockdown()
     frame.ghostPictures = rawget(frame, "ghostPictures") or {}
     for _, picture in ipairs(frame.ghostPictures) do picture:Hide() end
     for _, item in ipairs(pending) do
-        local ghost = ns.SlotButton(item.bag, item.slot)
-        if ghost and ghost:IsShown() and ghost.sack ~= ns.SlotPool and ghost.sack ~= frame then
-            -- its slot's button still stands in another sack, covering what left that slot (it can't be in two places):
-            -- a picture of the item, covered, until the sacks catch up
+        local ghost = ns.ChooseSlotButton(item.bag, item.slot, frame, generation, nil, true)
+        shown = shown + 1
+        if not ghost then
             pictures = pictures + 1
             local picture = frame.ghostPictures[pictures] or ns.MakeSlotButton(frame)
             frame.ghostPictures[pictures] = picture
-            shown = shown + 1
             ns.SizeSlot(picture, size)
             picture:SetFrameLevel(frame:GetFrameLevel() + 2)
             picture.itemID, picture.group = item.itemID, group
@@ -53,15 +59,13 @@ local function ShowGhosts(group, frame, pending)
             picture.placeholder = true
             PlaceInGrid(picture, geom.shift + geom.count + shown, geom)
             picture:Show()
-        elseif ghost then
-            shown = shown + 1
-            frame.ghosts[shown] = ghost
-            local inside = not InCombatLockdown()
-            if inside then ns.MoveSlot(ghost, frame) end
+        else
+            frame.ghosts[#frame.ghosts + 1] = ghost
+            ns.MoveSlot(ghost, inside and frame or ns.SlotPool)
             ns.SizeSlot(ghost, size)
             ghost:SetFrameStrata(frame:GetFrameStrata())
             ghost:SetFrameLevel(frame:GetFrameLevel() + 2)
-            ghost.claimGen = state.generation
+            ghost.claimGen = generation
             ghost.bag, ghost.slot, ghost.itemID, ghost.quality = item.bag, item.slot, item.itemID, item.quality
             ghost.placeholder, ghost.gone, ghost.group = nil, false, group
             ghost.dead:Hide()

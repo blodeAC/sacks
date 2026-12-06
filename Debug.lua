@@ -8,9 +8,15 @@ local Say, state = ns.Say, ns.state
 if hooksecurefunc and C_Container and C_Container.PickupContainerItem then
     hooksecurefunc(C_Container, "PickupContainerItem", function(bag, slot)
         if not state.debugClicks then return end
-        local from = debugstack and debugstack(3, 1, 0) or "?"
+        -- the Lua lines that led here (the first lines are this hook and the game's own function, so skip those)
+        local stack = debugstack and debugstack(2, 8, 0) or "?"
+        local lines = {}
+        for line in stack:gmatch("[^\n]+") do
+            if not line:find("^%[C%]") and not line:find("Debug%.lua") then lines[#lines + 1] = (line:gsub("^.-AddOns[/\\]", "")) end
+            if #lines >= 3 then break end
+        end
         Say(string.format("pickup bag=%s slot=%s cursorAfter=%s from %s", tostring(bag), tostring(slot),
-            tostring(GetCursorInfo and GetCursorInfo()), (from:gsub("\n", " "))))
+            tostring(GetCursorInfo and GetCursorInfo()), table.concat(lines, " < ")))
     end)
 end
 -- and when a sack starts and stops being moved

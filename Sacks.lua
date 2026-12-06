@@ -347,14 +347,15 @@ local function FillGroup(group, items, free, special)
     frame.buttons = {}
     frame.placeholders = rawget(frame, "placeholders") or {}
     local placeholders = 0
+    -- in combat, a button still standing in a frozen sack stays there (see FrozenGroups): the slot's other button is taken
+    local frozenFrames
+    if state.frozenNow then
+        frozenFrames = {}
+        for each in pairs(state.frozenNow) do if state.frames[each] then frozenFrames[state.frames[each]] = true end end
+    end
     for index, item in ipairs(items) do
         local button
-        if not item.placeholder then
-            button = ns.SlotButton(item.bag, item.slot)
-            -- in combat, a button still standing in a frozen sack stays there (see FrozenGroups)
-            local frozen = state.frozenNow
-            if button and frozen and button:IsShown() and button.sack ~= frame and frozen[button.group] then button = nil end
-        end
+        if not item.placeholder then button = ns.ChooseSlotButton(item.bag, item.slot, frame, generation, frozenFrames) end
         if button then
             ns.MoveSlot(button, frame)
         else
@@ -640,7 +641,25 @@ local function CombatRebuild(frozen)
         if frozen[group] and frame then
             local shown = {}
             local removed = {}
+            local belongs = {}
+            for _, item in ipairs(sorted[group]) do
+                if not item.placeholder then belongs[item.bag .. ":" .. item.slot] = item end
+            end
             for _, button in ipairs(rawget(frame, "buttons") or {}) do
+                local using = rawget(button, "use") and button.use:IsShown()
+                if button.bag and button:IsShown() and button.gone and not using then
+                    -- No "use item" layer, so nothing ties this cell to its old item: it is just its bag slot's button.
+                    -- When that slot now holds something of this sack (the bags were sorted), it shows it, live; when
+                    -- it holds something of another sack, it is drawn empty (that item is drawn in its own sack).
+                    local now = belongs[button.bag .. ":" .. button.slot]
+                    if now then
+                        button.itemID, button.quality, button.gone = now.itemID, now.quality, false
+                        button.dead:Hide()
+                        ns.DrawSlot(button)
+                    else
+                        ns.DrawBlank(button)
+                    end
+                end
                 if button.bag and button:IsShown() then
                     if button.gone then
                         local seen = SacksDB.seen and SacksDB.seen[button.itemID]
@@ -753,6 +772,7 @@ end
 local function BagsChanged()
     if not state.holding or not SacksDB then return Refresh() end
     state.heldBack = true
+    if InCombatLockdown() then state.pending = true end -- the end of combat rebuilds, mouse on a sack or not
     state.generation = (state.generation or 0) + 1
     Guarded("held counts", RefreshCounts)
     Guarded("held extras", function()

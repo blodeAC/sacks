@@ -169,6 +169,7 @@ local function DrawSlot(button)
     SetItemButtonQuality(button, info and info.quality, info and info.hyperlink, false, info and info.isBound)
     SetItemButtonCount(button, info and info.stackCount)
     SetItemButtonDesaturated(button, info and info.isLocked)
+    SetItemButtonTextureVertexColor(button, 1, 1, 1) -- undoes the dark of a slot whose item had left (UpdateCooldown may darken it again)
     button:UpdateQuestItem(quest.isQuestItem, quest.questID, quest.isActive)
     button:UpdateNewItem(info and info.quality)
     button:UpdateJunkItem(info and info.quality, info and info.hasNoValue)
@@ -179,6 +180,19 @@ local function DrawSlot(button)
     return info
 end
 ns.DrawSlot = DrawSlot
+
+-- A slot drawn empty: in combat, a button of a frozen sack whose bag slot now holds something that belongs in another
+-- sack (the bags were sorted). The cover keeps clicks off it; the item itself is drawn in its own sack.
+local function DrawBlank(button)
+    ClearItemButtonOverlay(button)
+    button:SetItemButtonTexture(nil)
+    SetItemButtonQuality(button, nil)
+    SetItemButtonCount(button, nil)
+    SetItemButtonDesaturated(button, false)
+    local cooldown = rawget(button, "Cooldown")
+    if cooldown and cooldown.Clear then cooldown:Clear() end
+end
+ns.DrawBlank = DrawBlank
 
 -- What clicking a slot of a sack that uses items on left click does, on its secure "use item" layer. The right button
 -- passes through to the game's slot underneath (sell, bank, letter, auction house, use). A left click uses the item,
@@ -195,6 +209,31 @@ local function MovingWindow()
 end
 ns.MovingWindow = MovingWindow
 
+-- The only way sacks hands the mouse to the game's own slot (its click, drag or drop, which pick up or put down): once
+-- per mouse action at most, and never onto a slot the game has locked (an item mid-move, waiting for the server), unless
+-- what is on the cursor came from that very slot (putting it back). The game's own bags never send a second pickup in
+-- one action; doing so on a locked slot leaves it locked in the game until you log out.
+local lastHandButton, lastHandTime
+local function HandToSlot(button, how)
+    local now = GetTime()
+    if lastHandButton == button and lastHandTime == now then
+        if state.debugClicks then ns.Say("hand-over " .. how .. " skipped: second in one action on " .. tostring(button.slotKey)) end
+        return
+    end
+    local info = button.bag and C_Container.GetContainerItemInfo(button.bag, button.slot)
+    if info and info.isLocked then
+        local from = C_Cursor and C_Cursor.GetCursorItem and C_Cursor.GetCursorItem()
+        local fromBag, fromSlot
+        if from and from.GetBagAndSlot then fromBag, fromSlot = from:GetBagAndSlot() end
+        if fromBag ~= button.bag or fromSlot ~= button.slot then
+            if state.debugClicks then ns.Say("hand-over " .. how .. " skipped: " .. tostring(button.slotKey) .. " is locked (mid-move)") end
+            return
+        end
+    end
+    lastHandButton, lastHandTime = button, now
+    if how == "click" then button:OnClick("LeftButton") elseif how == "drag" then button:OnDragStart("LeftButton") else button:OnReceiveDrag() end
+end
+
 local function UseLayer(button)
     local use = rawget(button, "use")
     if use then return use end
@@ -208,24 +247,33 @@ local function UseLayer(button)
     use:SetAttribute("type1", "item")
     -- fire on release, so holding and moving picks the item up instead of using it
     use:SetAttribute("useOnKeyDown", false)
+    -- One click, one decision. Whether a left click uses the item or goes to the game's slot underneath is decided on
+    -- the release (the press does nothing: useOnKeyDown is off), in PreClick, and undone in PostClick of that same
+    -- release, so nothing stays set between clicks. Before, it was decided on the press and undone on the release: a
+    -- press that turned into a drag never got its release, the layer stayed handing over, and a later release (in combat
+    -- too) ran the game's slot click on top of whatever you were doing. That extra pickup on a slot still waiting for the
+    -- server locked it in the game itself until logging out (Heavy Silk Bandage, Dec 6: five pickups for one drag).
+    use:SetScript("OnMouseDown", function(self) self.handOver = nil end)
     use:SetScript("PreClick", function(self, mouse, down)
-        if InCombatLockdown() then return end
+        self.handOver = nil
+        if down or InCombatLockdown() then return end
         if state.debugClicks then ns.LogClick(button, mouse, down, MovingWindow()) end
+        if self:GetAttribute("type1") ~= "item" then self:SetAttribute("type1", "item") end
         if SpellCanTargetItem() or SpellCanTargetItemID() then return end -- the "use" hands this item to what waits
-        local handOver = GetCursorInfo() ~= nil or MovingWindow() or IsModifiedClick()
-        if handOver then
+        if GetCursorInfo() ~= nil or MovingWindow() or IsModifiedClick() then
             self:SetAttribute("type1", nil)
             self.handOver = true
         end
     end)
     use:SetScript("PostClick", function(self, mouse, down)
-        if not self.handOver or down then return end
+        if down or not self.handOver then return end
         self.handOver = nil
+        if InCombatLockdown() then return end
         self:SetAttribute("type1", "item")
-        button:OnClick("LeftButton") -- the game's own left click on the slot underneath
+        HandToSlot(button, "click")
     end)
-    use:SetScript("OnDragStart", function() button:OnDragStart("LeftButton") end)
-    use:SetScript("OnReceiveDrag", function() button:OnReceiveDrag() end)
+    use:SetScript("OnDragStart", function() HandToSlot(button, "drag") end)
+    use:SetScript("OnReceiveDrag", function() HandToSlot(button, "drop") end)
     use:SetScript("OnEnter", function(self)
         if button.gone or button.placeholder then
             -- its own stack left (combat): the slot uses the item from wherever it is, so show that item
@@ -259,6 +307,8 @@ local function SetUseLayer(button, wanted)
     else
         use:SetAttribute("item", nil)
         use:Hide()
+        -- not anchored to the button any more either: a button with a secure frame anchored to it can't move in combat
+        use:ClearAllPoints()
         -- out of the sack, so the sack holds nothing secure and stays free in combat (see FrozenGroups)
         if ns.SlotPool and use:GetParent() ~= ns.SlotPool then use:SetParent(ns.SlotPool) end
     end
@@ -539,30 +589,68 @@ ns.SlotPool = pool
 -- The secure frame the snippets run on (SecureHandlerExecute needs one).
 local header = CreateFrame("Frame", "SacksSlotHeader", UIParent, "SecureHandlerBaseTemplate")
 
--- The button of one bag slot: made once, out of combat, its bag and slot set by the game (see the top of this part).
--- In combat a slot that has none yet gets none (nil) until combat ends.
+-- The buttons of one bag slot: made once, out of combat, their bag and slot set by the game (see the top of this part).
+-- Each slot has two. In combat a sack whose items left click uses, and what is docked with it, can't change (see
+-- FrozenGroups), so its buttons stay where they are; when the bags are sorted in combat nearly every slot's button is
+-- stuck there showing what that slot held before, and with one button a slot had nothing left to be drawn with in the
+-- sack it now belongs to (it became a grey picture). The second button is a real, working slot for that.
+-- In combat a slot that has none yet gets none until combat ends.
+local SLOT_COPIES = 2
 local slotButtons = {}
-local function SlotButton(bag, slot)
+local function SlotButtons(bag, slot)
     local key = bag .. ":" .. slot
-    local button = slotButtons[key]
-    if button then return button end
-    if InCombatLockdown() then return nil end
-    button = MakeSlotButton(pool)
-    button:Hide()
-    SecureHandlerSetFrameRef(header, "slot", button)
-    SecureHandlerExecute(header, ("local b = self:GetFrameRef(\"slot\") b:SetAttribute(\"bagid\", %d) b:SetID(%d)"):format(bag, slot))
-    button.slotKey = key
-    slotButtons[key] = button
-    return button
+    local list = slotButtons[key]
+    if list and #list >= SLOT_COPIES then return list end
+    if InCombatLockdown() then return list or {} end
+    list = list or {}
+    while #list < SLOT_COPIES do
+        local button = MakeSlotButton(pool)
+        button:Hide()
+        SecureHandlerSetFrameRef(header, "slot", button)
+        SecureHandlerExecute(header, ("local b = self:GetFrameRef(\"slot\") b:SetAttribute(\"bagid\", %d) b:SetID(%d)"):format(bag, slot))
+        button.slotKey = key
+        list[#list + 1] = button
+    end
+    slotButtons[key] = list
+    return list
 end
+local function SlotButton(bag, slot) return SlotButtons(bag, slot)[1] end
 ns.SlotButton = SlotButton
 
--- Every slot of every bag gets its button ahead of time, out of combat: an item looted in combat into a slot never used
--- before still has its own button then (one can't be made in combat).
+-- Whether a button can't be moved now: in combat, while a secure "use item" layer is anchored to it (moving it would
+-- move the layer, which the game doesn't allow).
+local function Anchored(button)
+    local use = rawget(button, "use")
+    return InCombatLockdown() and use ~= nil and use:GetNumPoints() > 0
+end
+
+-- Which of a slot's buttons a sack takes for it in this rebuild, or nil when none is free (then it draws a picture).
+-- Never one another sack already took in this rebuild (claimGen), never one standing in a frozen sack (frozenFrames:
+-- the frames of FrozenGroups, in combat), never one that can't move (Anchored). With keepShown, also never one standing
+-- in any sack (the sacks are holding still: what is on screen stays). One already in this sack comes first.
+local function ChooseSlotButton(bag, slot, frame, generation, frozenFrames, keepShown)
+    local pick
+    for _, button in ipairs(SlotButtons(bag, slot)) do
+        local standing = button:IsShown() and button.sack ~= pool
+        local free = button.claimGen ~= generation
+            and not (standing and frozenFrames and frozenFrames[button.sack])
+            and not (keepShown and standing and button.sack ~= frame)
+            and (button.sack == frame or not Anchored(button))
+        if free then
+            if button.sack == frame then return button end
+            pick = pick or button
+        end
+    end
+    return pick
+end
+ns.ChooseSlotButton = ChooseSlotButton
+
+-- Every slot of every bag gets its buttons ahead of time, out of combat: an item looted in combat into a slot never used
+-- before still has its own buttons then (none can be made in combat).
 local function MakeAllSlotButtons()
     if InCombatLockdown() then return end
     for bag = 0, ns.LastBag() do
-        for slot = 1, C_Container.GetContainerNumSlots(bag) or 0 do SlotButton(bag, slot) end
+        for slot = 1, C_Container.GetContainerNumSlots(bag) or 0 do SlotButtons(bag, slot) end
     end
 end
 ns.MakeAllSlotButtons = MakeAllSlotButtons

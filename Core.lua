@@ -94,8 +94,13 @@ ns.OnEvent("UPDATE_SPELL_TARGET_ITEM_CONTEXT", function() ns.UpdateTargetDim() e
 ns.OnEvent("INVENTORY_SEARCH_UPDATE", function() ns.UpdateSearch() end) -- the game's bag search box
 ns.OnEvent("MODIFIER_STATE_CHANGED", function() ns.UpdatePins() end) -- Ctrl shows the pins to click
 
+-- Combat over: the full rebuild, straight away, even with the mouse on a sack (a rebuild held back until the mouse
+-- leaves left the combat drawing, after a sort a sack full of moved items, on screen for as long as you hovered).
 ns.OnEvent("PLAYER_REGEN_ENABLED", function()
-    if state.pending then ns.BagsChanged() end -- still held if the mouse is on a sack
+    if state.pending then
+        state.heldBack = false
+        Refresh()
+    end
 end)
 
 ns.OnEvent("MERCHANT_SHOW", function() state.vendor = true; Refresh() end)
